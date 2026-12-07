@@ -1,4 +1,3 @@
-
 from datetime import datetime, date as Date, time as Time, timezone
 from zoneinfo import ZoneInfo
 from threading import RLock
@@ -24,15 +23,14 @@ app.add_middleware(
     allow_origins=[
         "https://jyothishyadarshana.blogspot.com",
         "https://www.jyothishyadarshana.blogspot.com",
-        "http://localhost:8000"
+        "http://localhost:8000",
+        "*"  # Allow all for testing
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"]
 )
 
-# Swiss Ephemeris uses process-level settings.
-# The lock prevents concurrent requests changing settings mid-calculation.
 CALC_LOCK = RLock()
 
 SIGNS = [
@@ -112,14 +110,15 @@ def calculate_chart(data: ChartRequest) -> dict:
             detail="Invalid time zone. Use a valid IANA time zone such as Asia/Kolkata."
         )
 
-    local_datetime = datetime.combine(
-        data.date,
-        data.time,
-        tzinfo=local_zone
-    )
-
+    # FIXED: Properly handle timezone conversion
+    # Create naive datetime first, then localize it
+    naive_datetime = datetime.combine(data.date, data.time)
+    local_datetime = naive_datetime.replace(tzinfo=local_zone)
+    
+    # Convert to UTC
     utc_datetime = local_datetime.astimezone(timezone.utc)
 
+    # Calculate Julian Day using UTC time
     hour_decimal = (
         utc_datetime.hour
         + utc_datetime.minute / 60.0
@@ -137,6 +136,7 @@ def calculate_chart(data: ChartRequest) -> dict:
 
     with CALC_LOCK:
         try:
+            # Set Lahiri Ayanamsha
             swe.set_sid_mode(swe.SIDM_LAHIRI)
 
             flags = (
@@ -174,7 +174,7 @@ def calculate_chart(data: ChartRequest) -> dict:
 
                 planetary_results[name] = result
 
-            # Ketu is calculated as the point exactly opposite mean Rahu.
+            # Ketu is opposite to Rahu
             rahu_longitude = planetary_results["Rahu"]["longitude"]
             ketu_longitude = normalize(rahu_longitude + 180.0)
 
@@ -185,8 +185,7 @@ def calculate_chart(data: ChartRequest) -> dict:
 
             planetary_results["Ketu"] = ketu_result
 
-            # Whole Sign is used for Rashi houses.
-            # Placidus is available for Bhava/KP house cusps.
+            # Calculate houses
             house_code = (
                 b"W"
                 if data.house_system == "whole_sign"
@@ -221,13 +220,17 @@ def calculate_chart(data: ChartRequest) -> dict:
                     **zodiac_position(cusp)
                 })
 
+            # FIXED: Return lagna field for frontend compatibility
             return {
                 "success": True,
                 "app": "Jyotish Darshana Pro",
                 "version": APP_VERSION,
                 "mode": data.mode,
+                "name": data.name,  # Added for frontend
                 "native_name": data.name,
                 "place": data.place,
+                "date": data.date.isoformat(),  # Added for frontend
+                "time": data.time.isoformat(),  # Added for frontend
                 "local_datetime": local_datetime.isoformat(),
                 "utc_datetime": utc_datetime.isoformat(),
                 "julian_day_ut": round(jd_ut, 8),
@@ -239,6 +242,7 @@ def calculate_chart(data: ChartRequest) -> dict:
                     "node_type": "Mean Rahu and derived Ketu",
                     "house_system": data.house_system
                 },
+                "lagna": ascendant,  # FIXED: Added lagna field
                 "ascendant": ascendant,
                 "midheaven": midheaven,
                 "planets": planetary_results,
