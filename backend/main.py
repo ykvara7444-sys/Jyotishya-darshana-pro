@@ -2,9 +2,9 @@
 from zoneinfo import ZoneInfo
 from threading import RLock
 from typing import Literal
+import os
 
 import swisseph as swe
-
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -17,11 +17,10 @@ app = FastAPI(
     version=APP_VERSION
 )
 
-# --- FIXED CORS MIDDLEWARE ---
-# Using ["*"] allows ALL websites (including Blogger) to connect without blocking.
+# ✅ FIXED CORS - Use ONLY ["*"] for free tier
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -56,6 +55,7 @@ PLANETS = [
     ("Rahu", swe.MEAN_NODE)
 ]
 
+
 class ChartRequest(BaseModel):
     mode: Literal["birth", "prashna"] = "birth"
     name: str = ""
@@ -68,8 +68,10 @@ class ChartRequest(BaseModel):
     ayanamsha: Literal["lahiri"] = "lahiri"
     house_system: Literal["whole_sign", "placidus"] = "whole_sign"
 
+
 def normalize(degrees: float) -> float:
     return degrees % 360.0
+
 
 def zodiac_position(longitude: float) -> dict:
     longitude = normalize(longitude)
@@ -89,6 +91,7 @@ def zodiac_position(longitude: float) -> dict:
         "nakshatra_number": nak_index + 1,
         "pada": pada
     }
+
 
 def calculate_chart(data: ChartRequest) -> dict:
     try:
@@ -177,14 +180,24 @@ def calculate_chart(data: ChartRequest) -> dict:
         except Exception as exc:
             raise HTTPException(status_code=500, detail="Calculation error: " + str(exc))
 
+
 @app.get("/")
 def home():
     return {"app": "Jyotish Darshana Pro", "version": APP_VERSION, "status": "running"}
+
 
 @app.get("/health")
 def health():
     return {"status": "ok", "app": "Jyotish Darshana Pro", "version": APP_VERSION}
 
+
 @app.post("/api/calculate")
 def calculate(request: ChartRequest):
     return calculate_chart(request)
+
+
+# ✅ Run with correct port for any platform
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
