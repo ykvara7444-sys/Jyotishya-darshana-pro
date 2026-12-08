@@ -1,4 +1,4 @@
-from datetime import datetime, date as Date, time as Time, timezone
+ from datetime import datetime, date as Date, time as Time, timezone
 from zoneinfo import ZoneInfo
 from threading import RLock
 from typing import Literal
@@ -9,7 +9,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-
 APP_VERSION = "0.1.0"
 
 app = FastAPI(
@@ -18,17 +17,14 @@ app = FastAPI(
     version=APP_VERSION
 )
 
+# --- FIXED CORS MIDDLEWARE ---
+# Using ["*"] allows ALL websites (including Blogger) to connect without blocking.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://jyothishyadarshana.blogspot.com",
-        "https://www.jyothishyadarshana.blogspot.com",
-        "http://localhost:8000",
-        "*"  # Allow all for testing
-    ],
+    allow_origins=["*"], 
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"]
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 CALC_LOCK = RLock()
@@ -60,7 +56,6 @@ PLANETS = [
     ("Rahu", swe.MEAN_NODE)
 ]
 
-
 class ChartRequest(BaseModel):
     mode: Literal["birth", "prashna"] = "birth"
     name: str = ""
@@ -73,21 +68,16 @@ class ChartRequest(BaseModel):
     ayanamsha: Literal["lahiri"] = "lahiri"
     house_system: Literal["whole_sign", "placidus"] = "whole_sign"
 
-
 def normalize(degrees: float) -> float:
     return degrees % 360.0
 
-
 def zodiac_position(longitude: float) -> dict:
     longitude = normalize(longitude)
-
     sign_index = int(longitude // 30)
     within_sign = longitude % 30
-
     nak_length = 360.0 / 27.0
     nak_index = int(longitude // nak_length)
     within_nak = longitude % nak_length
-
     pada = int(within_nak / (nak_length / 4.0)) + 1
 
     return {
@@ -100,25 +90,16 @@ def zodiac_position(longitude: float) -> dict:
         "pada": pada
     }
 
-
 def calculate_chart(data: ChartRequest) -> dict:
     try:
         local_zone = ZoneInfo(data.timezone)
     except Exception:
-        raise HTTPException(
-            status_code=422,
-            detail="Invalid time zone. Use a valid IANA time zone such as Asia/Kolkata."
-        )
+        raise HTTPException(status_code=422, detail="Invalid time zone.")
 
-    # FIXED: Properly handle timezone conversion
-    # Create naive datetime first, then localize it
     naive_datetime = datetime.combine(data.date, data.time)
     local_datetime = naive_datetime.replace(tzinfo=local_zone)
-    
-    # Convert to UTC
     utc_datetime = local_datetime.astimezone(timezone.utc)
 
-    # Calculate Julian Day using UTC time
     hour_decimal = (
         utc_datetime.hour
         + utc_datetime.minute / 60.0
@@ -126,111 +107,54 @@ def calculate_chart(data: ChartRequest) -> dict:
         + utc_datetime.microsecond / 3600000000.0
     )
 
-    jd_ut = swe.julday(
-        utc_datetime.year,
-        utc_datetime.month,
-        utc_datetime.day,
-        hour_decimal,
-        swe.GREG_CAL
-    )
+    jd_ut = swe.julday(utc_datetime.year, utc_datetime.month, utc_datetime.day, hour_decimal, swe.GREG_CAL)
 
     with CALC_LOCK:
         try:
-            # Set Lahiri Ayanamsha
             swe.set_sid_mode(swe.SIDM_LAHIRI)
-
-            flags = (
-                swe.FLG_SWIEPH
-                | swe.FLG_SPEED
-                | swe.FLG_SIDEREAL
-            )
-
+            flags = swe.FLG_SWIEPH | swe.FLG_SPEED | swe.FLG_SIDEREAL
             ayanamsha_value = swe.get_ayanamsa_ut(jd_ut)
-
             planetary_results = {}
 
             for name, planet_id in PLANETS:
-                coordinates, returned_flags = swe.calc_ut(
-                    jd_ut,
-                    planet_id,
-                    flags
-                )
-
+                coordinates, returned_flags = swe.calc_ut(jd_ut, planet_id, flags)
                 longitude = normalize(coordinates[0])
                 speed = coordinates[3]
-
                 result = zodiac_position(longitude)
-
                 result["latitude"] = round(coordinates[1], 8)
                 result["speed_degrees_per_day"] = round(speed, 8)
-                result["retrograde"] = (
-                    speed < 0
-                    if name in [
-                        "Mercury", "Venus", "Mars",
-                        "Jupiter", "Saturn"
-                    ]
-                    else None
-                )
-
+                result["retrograde"] = speed < 0 if name in ["Mercury", "Venus", "Mars", "Jupiter", "Saturn"] else None
                 planetary_results[name] = result
 
-            # Ketu is opposite to Rahu
             rahu_longitude = planetary_results["Rahu"]["longitude"]
             ketu_longitude = normalize(rahu_longitude + 180.0)
-
             ketu_result = zodiac_position(ketu_longitude)
             ketu_result["latitude"] = None
             ketu_result["speed_degrees_per_day"] = None
             ketu_result["retrograde"] = None
-
             planetary_results["Ketu"] = ketu_result
 
-            # Calculate houses
-            house_code = (
-                b"W"
-                if data.house_system == "whole_sign"
-                else b"P"
-            )
+            house_code = b"W" if data.house_system == "whole_sign" else b"P"
 
             try:
-                cusps, ascmc = swe.houses_ex(
-                    jd_ut,
-                    data.latitude,
-                    data.longitude,
-                    hsys=house_code,
-                    flags=swe.FLG_SIDEREAL
-                )
+                cusps, ascmc = swe.houses_ex(jd_ut, data.latitude, data.longitude, hsys=house_code, flags=swe.FLG_SIDEREAL)
             except Exception as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail=(
-                        "House calculation failed for this location "
-                        "or house system: " + str(exc)
-                    )
-                )
+                raise HTTPException(status_code=422, detail="House calculation failed: " + str(exc))
 
             ascendant = zodiac_position(ascmc[0])
             midheaven = zodiac_position(ascmc[1])
+            house_results = [{"house": index + 1, **zodiac_position(cusp)} for index, cusp in enumerate(cusps)]
 
-            house_results = []
-
-            for index, cusp in enumerate(cusps):
-                house_results.append({
-                    "house": index + 1,
-                    **zodiac_position(cusp)
-                })
-
-            # FIXED: Return lagna field for frontend compatibility
             return {
                 "success": True,
                 "app": "Jyotish Darshana Pro",
                 "version": APP_VERSION,
                 "mode": data.mode,
-                "name": data.name,  # Added for frontend
+                "name": data.name,
                 "native_name": data.name,
                 "place": data.place,
-                "date": data.date.isoformat(),  # Added for frontend
-                "time": data.time.isoformat(),  # Added for frontend
+                "date": data.date.isoformat(),
+                "time": data.time.isoformat(),
                 "local_datetime": local_datetime.isoformat(),
                 "utc_datetime": utc_datetime.isoformat(),
                 "julian_day_ut": round(jd_ut, 8),
@@ -242,40 +166,24 @@ def calculate_chart(data: ChartRequest) -> dict:
                     "node_type": "Mean Rahu and derived Ketu",
                     "house_system": data.house_system
                 },
-                "lagna": ascendant,  # FIXED: Added lagna field
+                "lagna": ascendant,
                 "ascendant": ascendant,
                 "midheaven": midheaven,
                 "planets": planetary_results,
                 "houses": house_results
             }
-
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(
-                status_code=500,
-                detail="Calculation error: " + str(exc)
-            )
-
+            raise HTTPException(status_code=500, detail="Calculation error: " + str(exc))
 
 @app.get("/")
 def home():
-    return {
-        "app": "Jyotish Darshana Pro",
-        "version": APP_VERSION,
-        "status": "running",
-        "message": "Vedic astrology calculation API"
-    }
-
+    return {"app": "Jyotish Darshana Pro", "version": APP_VERSION, "status": "running"}
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "app": "Jyotish Darshana Pro",
-        "version": APP_VERSION
-    }
-
+    return {"status": "ok", "app": "Jyotish Darshana Pro", "version": APP_VERSION}
 
 @app.post("/api/calculate")
 def calculate(request: ChartRequest):
